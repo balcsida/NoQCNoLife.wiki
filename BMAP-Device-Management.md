@@ -35,13 +35,20 @@ Device Management handles Bluetooth pairing, connection control, and device list
 
 **Response Structure:**
 ```
-04 04 60 [length] [device_count] [6_byte_mac_addr_1] [6_byte_mac_addr_2] ...
+04 04 60 [length] [reserved_byte] [6_byte_mac_addr_1] [6_byte_mac_addr_2] ...
 ```
 
 **Important**: LIST_DEVICES returns all **paired** devices, not just connected ones. The response contains:
 - Byte 0-3: Standard BMAP header
-- Byte 4: Number of paired devices
+- Byte 4: Reserved/padding byte (discarded by parser - NOT a device count)
 - Bytes 5+: 6-byte MAC addresses of each paired device
+
+**Actual Device Count**: The number of devices is calculated from the payload length:
+```
+device_count = (payload_length - 1) / 6
+```
+
+**Note**: The Bose Connect app parser discards the first payload byte and determines device count by dividing the remaining bytes by 6 (MAC address length)
 
 To determine which devices are actually **connected**, you must call INFO (Function 5) for each MAC address returned by LIST_DEVICES.
 
@@ -118,17 +125,50 @@ To check if a device is connected: `(flags_byte & 0x01) == 1`
 - Operator: `5` (START)
 - Data Length: `00`
 
-### Enter Pairing Mode
+### Enter/Exit Pairing Mode
 
-**Request:**
+**Enable Pairing Mode Request:**
 ```hex
-04 08 50 01 01
+04 08 05 01 01
 ```
 - Function Block: `04` (Device Management)
 - Function: `08` (Pairing Mode)
-- Operator: `5` (START)
+- Byte 2: `05` (Device ID=0, Port=0, Operator=START[5])
 - Data Length: `01`
-- Payload: `01` (enable) or `00` (disable)
+- Payload: `01` (enable pairing)
+
+**Disable Pairing Mode Request:**
+```hex
+04 08 05 01 00
+```
+- Function Block: `04` (Device Management)
+- Function: `08` (Pairing Mode)
+- Byte 2: `05` (Device ID=0, Port=0, Operator=START[5])
+- Data Length: `01`
+- Payload: `00` (disable pairing)
+
+**Get Pairing Mode Status:**
+```hex
+04 08 01 00
+```
+- Function Block: `04` (Device Management)
+- Function: `08` (Pairing Mode)
+- Byte 2: `01` (Device ID=0, Port=0, Operator=GET[1])
+- Data Length: `00`
+
+**Response Structure:**
+```hex
+04 08 06 01 [status]
+```
+- Function Block: `04` (Device Management)
+- Function: `08` (Pairing Mode)
+- Byte 2: `06` (Operator=RESULT[6])
+- Data Length: `01`
+- Status: `01` (pairing enabled) or `00` (pairing disabled)
+
+**Note:** The byte 2 encoding is: `(DeviceID << 6) | (Port << 4) | Operator`
+- For START operator (value 5): Use `0x05` for Device ID=0, Port=0
+- Previous documentation incorrectly showed `0x50` which would be SET operator
 
 ## Getting Connected vs Paired Devices
 
@@ -141,20 +181,40 @@ The BMAP protocol distinguishes between **paired** and **connected** devices:
 
 **Step-by-Step Process:**
 ```
-1. Send: 04 04 10 00                    (LIST_DEVICES)
-2. Receive: 04 04 60 0D 02 [mac1] [mac2] (2 paired devices)
-3. Send: 04 05 10 06 [mac1]              (INFO for device 1)
-4. Receive: 04 05 60 [len] [mac1] [flags1] [name1...]
-5. Send: 04 05 10 06 [mac2]              (INFO for device 2) 
-6. Receive: 04 05 60 [len] [mac2] [flags2] [name2...]
-7. Check flags1 & 0x01 and flags2 & 0x01 for connection status
+1. Send: 04 04 10 00                       (LIST_DEVICES)
+2. Receive: 04 04 60 0D 01 [mac1] [mac2]   (0x01 is reserved, 2 MACs follow)
+3. Calculate: (13 - 1) / 6 = 2 devices     (from payload length)
+4. Send: 04 05 10 06 [mac1]                (INFO for device 1)
+5. Receive: 04 05 60 [len] [mac1] [flags1] [name1...]
+6. Send: 04 05 10 06 [mac2]                (INFO for device 2) 
+7. Receive: 04 05 60 [len] [mac2] [flags2] [name2...]
+8. Check flags1 & 0x01 and flags2 & 0x01 for connection status
 ```
 
 ### Example: Finding Connected Devices
 ```python
+def parse_list_devices_response(payload):
+    """Parse LIST_DEVICES response payload"""
+    # First byte is reserved/padding - discard it
+    reserved_byte = payload[0]  # This byte is ignored
+    
+    # Calculate actual device count from payload length
+    device_count = (len(payload) - 1) // 6
+    
+    # Extract MAC addresses starting from byte 1
+    paired_devices = []
+    for i in range(device_count):
+        start = 1 + (i * 6)
+        end = start + 6
+        mac_address = payload[start:end]
+        paired_devices.append(mac_address)
+    
+    return paired_devices
+
 def get_connected_devices():
     # Step 1: Get all paired devices
-    paired_devices = send_list_devices()
+    response = send_list_devices()
+    paired_devices = parse_list_devices_response(response.payload)
     connected_devices = []
     
     # Step 2: Check each device's connection status
