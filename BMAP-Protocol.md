@@ -44,7 +44,7 @@ BMAP uses a structured packet format with function blocks for different device c
 
 ## Example Messages
 
-### Get Device List
+### Get Paired Device List
 ```hex
 04 04 10 00
 ```
@@ -52,6 +52,17 @@ BMAP uses a structured packet format with function blocks for different device c
 - Function 4 (List Devices)
 - Operator 1 (GET)
 - No payload
+- **Returns**: MAC addresses of all **paired** devices (not just connected ones)
+
+### Check Device Connection Status  
+```hex
+04 05 10 06 [mac_address_6_bytes]
+```
+- Function Block 4 (Device Management)
+- Function 5 (Info)
+- Operator 1 (GET)
+- Payload: 6-byte MAC address
+- **Returns**: Device info with connection status in flags byte (bit 0 = connected)
 
 ### Get Battery Level
 ```hex

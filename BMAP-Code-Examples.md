@@ -116,8 +116,8 @@ public class BmapPacket {
 public class BmapDeviceManager {
     private BmapConnection connection;
     
-    // Get list of paired devices
-    public BmapPacket getDeviceList() {
+    // Get list of paired devices (not connected devices!)
+    public BmapPacket getPairedDeviceList() {
         BmapPacket request = new BmapPacket(4, 4, 1, null); // GET LIST_DEVICES
         return sendPacket(request);
     }
@@ -151,6 +151,82 @@ public class BmapDeviceManager {
         return sendPacket(request);
     }
     
+    // Get list of actually connected devices (full workflow)
+    public List<ConnectedDevice> getConnectedDevices() {
+        List<ConnectedDevice> connectedDevices = new ArrayList<>();
+        
+        // Step 1: Get all paired devices
+        BmapPacket pairedResponse = getPairedDeviceList();
+        if (pairedResponse == null || pairedResponse.isError()) {
+            return connectedDevices;
+        }
+        
+        // Parse paired device MAC addresses
+        byte[] payload = pairedResponse.getPayload();
+        if (payload.length < 1) return connectedDevices;
+        
+        int deviceCount = payload[0] & 0xFF;
+        for (int i = 0; i < deviceCount; i++) {
+            int offset = 1 + (i * 6);
+            if (offset + 6 <= payload.length) {
+                byte[] macBytes = new byte[6];
+                System.arraycopy(payload, offset, macBytes, 0, 6);
+                String macAddress = bytesToMacAddress(macBytes);
+                
+                // Step 2: Get device info to check connection status
+                BmapPacket infoResponse = getDeviceInfo(macAddress);
+                if (infoResponse != null && !infoResponse.isError()) {
+                    ConnectedDevice device = parseDeviceInfo(infoResponse);
+                    if (device.isConnected) {
+                        connectedDevices.add(device);
+                    }
+                }
+            }
+        }
+        
+        return connectedDevices;
+    }
+    
+    private ConnectedDevice parseDeviceInfo(BmapPacket response) {
+        byte[] payload = response.getPayload();
+        if (payload.length < 7) return null;
+        
+        // Extract MAC address (bytes 0-5)
+        byte[] macBytes = new byte[6];
+        System.arraycopy(payload, 0, macBytes, 0, 6);
+        String macAddress = bytesToMacAddress(macBytes);
+        
+        // Extract flags (byte 6)
+        byte flags = payload[6];
+        boolean isConnected = (flags & 0x01) == 1;
+        boolean isLocalDevice = ((flags >> 1) & 0x01) == 1;
+        boolean isBoseProduct = ((flags >> 2) & 0x01) == 1;
+        
+        // Extract device name (remaining bytes after optional product info)
+        int nameOffset = 7;
+        if (isBoseProduct && payload.length >= 10) {
+            nameOffset = 10; // Skip product info
+        }
+        
+        String deviceName = "";
+        if (nameOffset < payload.length) {
+            byte[] nameBytes = new byte[payload.length - nameOffset];
+            System.arraycopy(payload, nameOffset, nameBytes, 0, nameBytes.length);
+            deviceName = new String(nameBytes, StandardCharsets.UTF_8).trim();
+        }
+        
+        return new ConnectedDevice(macAddress, deviceName, isConnected, isLocalDevice, isBoseProduct);
+    }
+    
+    private String bytesToMacAddress(byte[] macBytes) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < macBytes.length; i++) {
+            if (i > 0) sb.append(":");
+            sb.append(String.format("%02X", macBytes[i] & 0xFF));
+        }
+        return sb.toString();
+    }
+    
     private byte[] macAddressToBytes(String macAddress) {
         String[] parts = macAddress.split(":");
         byte[] bytes = new byte[6];
@@ -158,6 +234,23 @@ public class BmapDeviceManager {
             bytes[i] = (byte) Integer.parseInt(parts[i], 16);
         }
         return bytes;
+    }
+    
+    public static class ConnectedDevice {
+        public final String macAddress;
+        public final String name;
+        public final boolean isConnected;
+        public final boolean isLocalDevice;
+        public final boolean isBoseProduct;
+        
+        public ConnectedDevice(String macAddress, String name, boolean isConnected, 
+                              boolean isLocalDevice, boolean isBoseProduct) {
+            this.macAddress = macAddress;
+            this.name = name;
+            this.isConnected = isConnected;
+            this.isLocalDevice = isLocalDevice;
+            this.isBoseProduct = isBoseProduct;
+        }
     }
 }
 ```
@@ -289,10 +382,57 @@ class BmapClient:
 
 ```python
 class BmapDeviceManager(BmapClient):
-    def get_device_list(self):
-        """Get list of paired devices"""
+    def get_paired_devices(self):
+        """Get list of paired devices (MAC addresses only)"""
         response = self.send_packet(4, 4, 1)  # GET LIST_DEVICES
-        return self.parse_response(response)
+        parsed = self.parse_response(response)
+        
+        if not parsed or parsed['is_error'] or len(parsed['payload']) < 1:
+            return []
+            
+        device_count = parsed['payload'][0]
+        mac_addresses = []
+        
+        for i in range(device_count):
+            offset = 1 + (i * 6)
+            if offset + 6 <= len(parsed['payload']):
+                mac_bytes = parsed['payload'][offset:offset+6]
+                mac_address = ':'.join([f'{b:02X}' for b in mac_bytes])
+                mac_addresses.append(mac_address)
+                
+        return mac_addresses
+        
+    def get_connected_devices(self):
+        """Get list of actually connected devices with full info"""
+        paired_devices = self.get_paired_devices()
+        connected_devices = []
+        
+        for mac_address in paired_devices:
+            device_info = self.get_device_info(mac_address)
+            if device_info and device_info['is_connected']:
+                connected_devices.append(device_info)
+                
+        return connected_devices
+        
+    def get_device_info(self, mac_address):
+        """Get detailed device information including connection status"""
+        mac_bytes = bytes.fromhex(mac_address.replace(':', ''))
+        response = self.send_packet(4, 5, 1, mac_bytes)  # GET INFO
+        parsed = self.parse_response(response)
+        
+        if not parsed or parsed['is_error'] or len(parsed['payload']) < 7:
+            return None
+            
+        payload = parsed['payload']
+        flags = payload[6]
+        
+        return {
+            'mac_address': mac_address,
+            'is_connected': bool(flags & 0x01),
+            'is_local_device': bool((flags >> 1) & 0x01),
+            'is_bose_product': bool((flags >> 2) & 0x01),
+            'name': payload[7:].decode('utf-8').strip() if len(payload) > 7 else 'Unknown'
+        }
         
     def connect_device(self, mac_address):
         """Connect to device by MAC address"""

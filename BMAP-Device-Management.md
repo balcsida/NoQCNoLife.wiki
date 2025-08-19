@@ -22,7 +22,7 @@ Device Management handles Bluetooth pairing, connection control, and device list
 
 ## Message Examples
 
-### Get List of Connected Devices
+### Get List of Paired Devices
 
 **Request:**
 ```hex
@@ -35,8 +35,15 @@ Device Management handles Bluetooth pairing, connection control, and device list
 
 **Response Structure:**
 ```
-04 04 30 [length] [device_count] [device_data...]
+04 04 60 [length] [device_count] [6_byte_mac_addr_1] [6_byte_mac_addr_2] ...
 ```
+
+**Important**: LIST_DEVICES returns all **paired** devices, not just connected ones. The response contains:
+- Byte 0-3: Standard BMAP header
+- Byte 4: Number of paired devices
+- Bytes 5+: 6-byte MAC addresses of each paired device
+
+To determine which devices are actually **connected**, you must call INFO (Function 5) for each MAC address returned by LIST_DEVICES.
 
 ### Connect to Device
 
@@ -62,7 +69,7 @@ Device Management handles Bluetooth pairing, connection control, and device list
 - Data Length: `06`
 - Payload: 6-byte MAC address
 
-### Get Device Information
+### Get Device Information (Including Connection Status)
 
 **Request:**
 ```hex
@@ -73,6 +80,20 @@ Device Management handles Bluetooth pairing, connection control, and device list
 - Operator: `1` (GET)
 - Data Length: `06`
 - Payload: 6-byte MAC address
+
+**Response Structure:**
+```hex
+04 05 60 [length] [mac_addr_6_bytes] [flags] [optional_product_info] [device_name...]
+```
+
+**Flags byte (byte 10) bit breakdown:**
+- Bit 0: `1` if device is **connected**, `0` if paired but not connected
+- Bit 1: `1` if this is the local device (the Bose headset itself)
+- Bit 2: `1` if this is a Bose product (enables product info)
+- Bit 7: Product type (for Bose products only)
+
+**Connection Status Detection:**
+To check if a device is connected: `(flags_byte & 0x01) == 1`
 
 ### Remove Device from Pairing
 
@@ -109,12 +130,54 @@ Device Management handles Bluetooth pairing, connection control, and device list
 - Data Length: `01`
 - Payload: `01` (enable) or `00` (disable)
 
+## Getting Connected vs Paired Devices
+
+### Complete Workflow to Get Connected Devices
+
+The BMAP protocol distinguishes between **paired** and **connected** devices:
+
+1. **LIST_DEVICES** (Function 4) returns all **paired** devices (MAC addresses only)
+2. **INFO** (Function 5) for each MAC provides connection status and details
+
+**Step-by-Step Process:**
+```
+1. Send: 04 04 10 00                    (LIST_DEVICES)
+2. Receive: 04 04 60 0D 02 [mac1] [mac2] (2 paired devices)
+3. Send: 04 05 10 06 [mac1]              (INFO for device 1)
+4. Receive: 04 05 60 [len] [mac1] [flags1] [name1...]
+5. Send: 04 05 10 06 [mac2]              (INFO for device 2) 
+6. Receive: 04 05 60 [len] [mac2] [flags2] [name2...]
+7. Check flags1 & 0x01 and flags2 & 0x01 for connection status
+```
+
+### Example: Finding Connected Devices
+```python
+def get_connected_devices():
+    # Step 1: Get all paired devices
+    paired_devices = send_list_devices()
+    connected_devices = []
+    
+    # Step 2: Check each device's connection status
+    for mac_address in paired_devices:
+        device_info = send_device_info(mac_address)
+        if device_info.flags & 0x01:  # Bit 0 = connected
+            connected_devices.append({
+                'mac': mac_address,
+                'name': device_info.name,
+                'connected': True,
+                'is_bose_product': bool(device_info.flags & 0x04)
+            })
+    
+    return connected_devices
+```
+
 ## Important Notes
 
 1. **MAC Address Format**: Always 6 bytes in network byte order
 2. **Device Types**: Connect function supports different device types via flags
 3. **Error Handling**: Check for operator `4` (ERROR) in responses
 4. **Notifications**: Subscribe to device management notifications to receive connection events
+5. **Paired vs Connected**: LIST_DEVICES shows paired devices; use INFO to check actual connection status
 
 ## Error Codes
 
