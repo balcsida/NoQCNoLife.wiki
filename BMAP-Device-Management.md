@@ -88,19 +88,39 @@ To determine which devices are actually **connected**, you must call INFO (Funct
 - Data Length: `06`
 - Payload: 6-byte MAC address
 
-**Response Structure:**
+**Success Response (operator = STATUS or RESULT):**
 ```hex
-04 05 60 [length] [mac_addr_6_bytes] [flags] [optional_product_info] [device_name...]
+04 05 60 [length] [mac_6_bytes] [flags] [product_id_2_bytes] [variant?] [device_name...]
 ```
 
-**Flags byte (byte 10) bit breakdown:**
+| Payload Offset | Field | Size | Description |
+|---|---|---|---|
+| 0-5 | MAC Address | 6 bytes | Device Bluetooth MAC address |
+| 6 | Flags | 1 byte | Bitfield (see below) |
+| 7-8 | Product ID | 2 bytes | 16-bit big-endian (present for all devices) |
+| 9 | Variant | 1 byte | **Only present if Bose product** (bit 2 of flags) |
+| 9 or 10 | Device Name | variable | UTF-8 string to end of payload |
+
+**Name offset:** Non-Bose devices: byte **9**. Bose products: byte **10** (extra variant byte).
+
+**Flags byte (payload offset 6) bit breakdown:**
 - Bit 0: `1` if device is **connected**, `0` if paired but not connected
 - Bit 1: `1` if this is the local device (the Bose headset itself)
-- Bit 2: `1` if this is a Bose product (enables product info)
-- Bit 7: Product type (for Bose products only)
+- Bit 2: `1` if this is a Bose product (enables variant byte at offset 9)
+- Bits 3-6: Reserved
+- Bit 7: Product type — `0` = headphones, `1` = speaker (only meaningful when bit 2 is set)
 
 **Connection Status Detection:**
 To check if a device is connected: `(flags_byte & 0x01) == 1`
+
+**Error Response (operator = ERROR):**
+```hex
+04 05 80 07 [error_code] [mac_6_bytes]
+```
+- Byte 0: Error code (see [Error Codes](BMAP-Error-Codes))
+- Bytes 1-6: The MAC address that was queried (note: offset by 1 compared to success response)
+
+**Source:** Verified against decompiled Bose Connect APK v26.0-223 (`DeviceManagementBmapPacketParser.java`).
 
 ### Remove Device from Pairing
 
